@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AP Portal – Voice Search</title>
+<style>
+ body{font-family:system-ui,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#1a1a1a}
+ h1{font-size:1.4rem} .row{display:flex;gap:.5rem;margin:1rem 0}
+ input{flex:1;padding:.6rem;font-size:1rem;border:1px solid #bbb;border-radius:6px}
+ button{padding:.6rem 1rem;font-size:1rem;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer}
+ button.rec{background:#dc2626} button:disabled{opacity:.5}
+ #status{color:#555;min-height:1.4em} .hit{border:1px solid #ddd;border-radius:8px;padding:.7rem;margin:.6rem 0}
+ #answer{background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:.8rem;margin:.6rem 0;display:none}
+ .hit button{padding:.2rem .6rem;font-size:.85rem;margin-left:.5rem} .hit a{font-weight:600} .score{color:#777;font-size:.85rem} .err{color:#b91c1c}
+</style></head><body>
+<h1>🎙️ AP Portal – Voice Search</h1>
+<div class="row">
+ <button id="mic">Record</button>
+ <input id="q" placeholder="Speak, or type a question…">
+ <button id="go">Search</button>
+</div>
+<label><input type="checkbox" id="auto" checked style="flex:none"> Read the answer aloud</label>
+<div id="status"></div><div id="answer"></div><div id="results"></div>
+<script>
+const $=id=>document.getElementById(id), status=m=>$('status').innerHTML=m;
+let rec, chunks=[];
+$('mic').onclick=async()=>{
+  if(rec&&rec.state==='recording'){rec.stop();return}
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    rec=new MediaRecorder(stream); chunks=[];
+    rec.ondataavailable=e=>chunks.push(e.data);
+    rec.onstop=async()=>{
+      stream.getTracks().forEach(t=>t.stop());
+      $('mic').textContent='Record'; $('mic').classList.remove('rec');
+      status('Transcribing (Groq whisper-large-v3)…');
+      const fd=new FormData(); fd.append('audio',new Blob(chunks,{type:rec.mimeType}),'speech.webm');
+      const r=await fetch('/api/stt',{method:'POST',body:fd}); const j=await r.json();
+      if(!r.ok){status('<span class=err>'+j.detail+'</span>');return}
+      $('q').value=j.text; status('Heard: '+j.text); search();
+    };
+    rec.start(); $('mic').textContent='Stop'; $('mic').classList.add('rec'); status('Recording…');
+  }catch(e){status('<span class=err>Mic error: '+e.message+'</span>')}
+};
+async function search(){
+  const query=$('q').value.trim(); if(!query)return;
+  status('Searching…');
+  const r=await fetch('/api/ask',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query})});
+  const j=await r.json();
+  if(!r.ok){status('<span class=err>'+j.detail+'</span>');return}
+  status(j.hits.length+' results'+(j.answer_error?' <span class=err>(no answer: '+j.answer_error+')</span>':''));
+  answerText=j.answer||''; const a=$('answer');
+  a.style.display=j.answer?'block':'none'; a.innerHTML=j.answer?'<b>Answer</b> <button onclick="speakText(answerText)">🔊 Speak</button><p>'+j.answer.replace(/</g,'&lt;')+'</p>':'';
+  $('results').innerHTML=(hits=j.hits).map((h,i)=>`<div class=hit><a href="${h.url}" target=_blank>${h.title}</a>
+   <span class=score>${h.score.toFixed(3)}</span><button onclick="speak(${i})">🔊 Speak</button><div></div>${h.text.replace(/</g,'&lt;').slice(0,400)}</div>`).join('');
+  if($('auto').checked){if(answerText)speakText(answerText);else if(hits.length)speak(0);}
+}
+let hits=[], player=new Audio();
+let answerText='';
+const speak=i=>speakText(hits[i].title+'. '+hits[i].text);
+async function speakText(text){
+  status('Generating speech (Groq Orpheus)…');
+  const r=await fetch('/api/tts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text})});
+  if(!r.ok){const j=await r.json();status('<span class=err>'+j.detail+'</span>');return}
+  player.src=URL.createObjectURL(await r.blob()); player.play(); status('Playing…');
+}
+$('go').onclick=search; $('q').onkeydown=e=>{if(e.key==='Enter')search()};
+</script></body></html>
